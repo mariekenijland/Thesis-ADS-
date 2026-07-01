@@ -1,0 +1,291 @@
+---
+title: "thesis_exploring_dataset"
+author: "Marieke Nijland"
+date: "2026-04-26"
+output: html_document
+---
+
+This script was written with support from ChatGPT-5.5 (OpenAI, 2026).
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+```{r}
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(firatheme)
+library(tibble)
+library(tidyr)
+```
+
+Loading the files:
+
+```{r}
+
+demo <- read_tsv("full_demographic_qa.tsv")
+values <- read_tsv("full_value_qa.tsv")
+
+```
+
+Checking that the number of rows align
+
+```{r}
+
+dim(demo)
+dim(values)
+nrow(demo) == nrow(values)
+
+#they both have 96220 rows
+
+```
+
+Checking the data:
+
+```{r}
+head(demo)
+head(values)
+```
+
+
+Merging the data:
+Because the values and demographics are separately loaded, we need to merge them since we want to link demographic groups to their answers. Therefore, the files are merged using the participant ID variable 'D_INTERVIEW'. 
+
+```{r}
+
+df <- demo |>
+  inner_join(values, by = "D_INTERVIEW")
+
+```
+
+
+```{r}
+
+df_clean <- df |>
+  filter(Q260 %in% c("Female", "Male")) |>
+  rename(gender = Q260) #changing the name of variable q260 to 'gender' for interpretability  
+
+df_clean <- df_clean |>
+  mutate(Q262 = as.numeric(Q262))
+
+
+```
+
+Defining age groups:
+
+```{r}
+
+df_clean <- df_clean |>
+  mutate(
+    age_group = case_when(
+      Q262 >= 16 & Q262 <= 34 ~ "16–34",
+      Q262 >= 35 & Q262 <= 59 ~ "35–59",
+      Q262 >= 60 ~ "60+",
+      TRUE ~ NA_character_
+    ),
+    age_group = factor(age_group, levels = c("16–34", "35–59", "60+"))
+  )
+
+df_clean <- df_clean |>
+  filter(!is.na(age_group))
+
+```
+
+
+## Topic
+
+Grouping the questions into their corresponding topics.
+
+
+```{r}
+
+
+topics <- tibble(
+  question = c(
+    paste0("Q", 199:222),
+    "Q234",
+    paste0("Q", 235:250)
+  ),
+  category = c(
+    rep(
+      "Political interest & political participation",
+      length(c(paste0("Q", 199:222), "Q234"))
+    ),
+    rep(
+      "Political culture & political regimes",
+      length(paste0("Q", 235:250))
+    )
+  )
+)
+
+
+```
+
+Reformatting the dataset so the questions correspond with their category. 
+
+
+```{r}
+
+
+selected_questions <- topics$question
+
+
+ #select gender, age (Q262), age group and all the selected questions
+
+df_categories <- df_clean |>
+  select(D_INTERVIEW, gender, Q262, age_group, all_of(selected_questions)) |>
+  pivot_longer(
+    cols = all_of(selected_questions),
+    names_to = "question",
+    values_to = "value"
+  ) |>
+  left_join(topics, by = "question")
+
+df_categories_clean <- df_categories |>
+  filter(!is.na(value))
+```
+
+
+
+Final respondent distribution:
+
+
+```{r}
+
+final_respondent_distribution <- df_categories_clean |>
+  distinct(D_INTERVIEW, gender, age_group) |>
+  count(gender, age_group, name = "n_respondents") |>
+  group_by(gender) |>
+  mutate(
+    percent_within_gender = round(n_respondents / sum(n_respondents) * 100, 2)
+  ) |>
+  ungroup() |>
+  arrange(gender, age_group)
+
+final_respondent_distribution
+```
+
+
+## Computing the empirical distributions
+
+The LLM prompt output will be compared to the probability distributions following from the survey data. 
+
+The probability is calculated by n / total_n for each gender x age group x question combination. 
+For example, so if 1361 out of 18028 female respondents aged 16–34 selected option 1 for question Q199, the probability for option 1 is 1361 / 18028 = 0.075. 
+
+It is in theory possible that some answer options have zero respondents in a specific gender x age group x question combination.  If we only count observed answers, such zero-probability options would disappear, which we want to avoid because it should still be in the empirical probability computation. Therefore, all possible answers are defined here:
+
+
+```{r}
+
+question_options <- tibble(
+  question = c(
+    rep("Q199", 4),
+    rep("Q200", 3),
+    rep(paste0("Q", 201:208), each = 5),
+    rep(paste0("Q", 209:222), each = 3),
+    rep("Q234", 4),
+    rep(paste0("Q", 235:239), each = 4),
+    rep(paste0("Q", 240:250), each = 10)
+  ),
+  value = c(
+    1:4,
+    1:3,
+    rep(1:5, times = 8),
+    rep(1:3, times = 14),
+    1:4,
+    rep(1:4, times = 5),
+    rep(1:10, times = 11)
+  )
+)
+```
+
+
+Computing the empirical distributions:
+
+
+```{r}
+
+empirical_counts <- df_categories_clean |>
+  group_by(gender, age_group, category, question, value) |>
+  summarise(n = n(), .groups = "drop")
+
+empirical_distributions <- df_categories_clean |>
+  distinct(gender, age_group, category, question) |>
+  left_join(question_options, by = "question") |>
+  left_join(
+    empirical_counts,
+    by = c("gender", "age_group", "category", "question", "value")
+  ) |>
+  mutate(n = replace_na(n, 0)) |>
+  group_by(gender, age_group, category, question) |>
+  mutate(
+    total_n = sum(n),
+    real_probability = n / total_n   
+  ) |>
+  ungroup()
+
+```
+
+total_n is the number of valid responses for that gender x age_group x question.
+real_probability is the empirical probability of each answer option.
+
+
+As a final check, we see whether the dataset contains 246 unique gender x age group x question combinations
+
+
+```{r}
+empirical_distributions |>
+  distinct(gender, age_group, question) |>
+  nrow()
+```
+
+We also check if the probabilities sum to 1 for every gender x age_group x question distribution
+
+
+```{r}
+
+empirical_distributions |> 
+  group_by(gender, age_group, category, question) |>
+  summarise(prob_sum = sum(real_probability), .groups = "drop") |>
+  filter(abs(prob_sum - 1) > 0.001)
+
+#should return 0
+
+```
+
+
+```{r}
+
+head(empirical_distributions)
+
+```
+
+How to interpret e.g. row 1: Among female respondents aged 16–34, 17.081 people gave a valid answer to question Q235. Out of these respondents, 3664 selected answer option 1. This means that the empirical probability of answer option 1 for this group and question is 0.215.
+
+```{r}
+
+empirical_distributions <- empirical_distributions |> 
+  arrange(gender, age_group, category, question, value)
+
+write_csv(empirical_distributions, "full_empirical_distributions.csv"
+)
+
+```
+
+
+# Prompt input
+
+The prompt only receives the gender * age * question combination. The following code creates these inputs for all 246 input combinations:
+
+```{r}
+
+full_prompt_inputs <- empirical_distributions |> 
+  distinct(gender, age_group, category, question) |> 
+  arrange(gender, age_group, category, question)
+
+write_csv(full_prompt_inputs, "full_prompt_inputs.csv")
+
+```
